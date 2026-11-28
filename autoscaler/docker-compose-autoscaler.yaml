@@ -1,0 +1,56 @@
+# =============================================================================
+# CALANGO — AUTOSCALER DOS WORKERS (etapa 5)
+# =============================================================================
+#
+# Um container que, a cada 10 s, mede a demanda no banco de metadados do Airflow
+# (tasks "queued" + "running") e ajusta a quantidade de workers entre 1 e 5,
+# criando e removendo containers pela Docker API. Detalhes em autoscaler.py e
+# no README.
+#
+# Pré-requisitos: Máquina 1 rodando e pelo menos 1 worker dinâmico
+# (docker-compose-workers-dynamic.yaml), que serve de modelo para os novos.
+#
+# Como usar (dentro da pasta autoscaler/):
+#   docker compose -f docker-compose-autoscaler.yaml up -d --build
+#   docker compose -f docker-compose-autoscaler.yaml logs -f      # decisões
+#   docker compose -f docker-compose-autoscaler.yaml down
+# =============================================================================
+
+name: calango-autoscaler
+
+services:
+  autoscaler:
+    build: .
+    image: calango-autoscaler:1.0
+    container_name: calango-autoscaler
+    environment:
+      # Limites definidos pela diretoria.
+      MIN_WORKERS: "1"
+      MAX_WORKERS: "5"
+      # Igual ao AIRFLOW__CELERY__WORKER_CONCURRENCY dos workers.
+      CONCORRENCIA_WORKER: "2"
+      # De quantos em quantos segundos olha a demanda.
+      INTERVALO: "10"
+      # Histerese: só reduz depois de 60 s seguidos com workers sobrando.
+      ESPERA_REDUCAO: "60"
+      # Intervalo mínimo entre duas ações (remove um worker por vez).
+      COOLDOWN: "20"
+      # Prazo do warm shutdown ao remover um worker (igual ao stop_grace_period).
+      TEMPO_DESLIGAMENTO: "120"
+      # Quais containers ele controla (labels que o docker compose coloca).
+      PROJETO_WORKERS: calango-workers
+      SERVICO_WORKER: airflow-worker
+      FILA: default
+      METADADOS_URL: postgresql://airflow:metadados123@calango-postgres:5432/airflow
+      BROKER_URL: redis://calango-redis:6379/0
+    volumes:
+      # Acesso à Docker API do host para criar e remover os containers de worker.
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    networks:
+      - scheduler-net
+
+networks:
+  scheduler-net:
+    external: true
+    name: calango-scheduler_calango-net
