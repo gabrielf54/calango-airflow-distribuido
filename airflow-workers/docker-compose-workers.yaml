@@ -1,0 +1,123 @@
+# =============================================================================
+# CALANGO — AIRFLOW DISTRIBUÍDO — MÁQUINA 2: 3 WORKERS FIXOS (etapa 1)
+# =============================================================================
+#
+# Cada worker escuta a fila "default" no Redis da Máquina 1, executa a task e
+# grava estado e resultado no Postgres de metadados. Worker e scheduler só se
+# falam pela fila e pelo banco.
+#
+# Aqui os workers são FIXOS: um serviço com nome próprio para cada um
+# (worker-1, worker-2, worker-3). Para ter mais, é preciso editar o arquivo.
+#
+# Pré-requisito: a Máquina 1 (../airflow-scheduler) rodando. Ela cria a rede,
+# os bancos, o Redis e o volume de logs.
+#
+# Como usar (dentro da pasta airflow-workers/):
+#   docker compose -f docker-compose-workers.yaml up -d
+#   docker compose -f docker-compose-workers.yaml ps
+#   docker compose -f docker-compose-workers.yaml stop      # interrompe
+#   docker compose -f docker-compose-workers.yaml down      # destrói os containers
+#
+# ATENÇÃO: este arquivo e o docker-compose-workers-dynamic.yaml usam o mesmo
+# projeto (calango-workers). Dê "down" em um antes de subir o outro.
+# =============================================================================
+
+name: calango-workers
+
+# -----------------------------------------------------------------------------
+# BLOCO COMUM A TODOS OS WORKERS
+# -----------------------------------------------------------------------------
+x-worker-common: &worker-common
+  # Mesma imagem e versão do scheduler.
+  image: apache/airflow:2.10.3
+  user: "${AIRFLOW_UID:-50000}:0"
+  env_file:
+    - .env
+
+  environment:
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:metadados123@calango-postgres:5432/airflow
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:metadados123@calango-postgres:5432/airflow
+    AIRFLOW__CELERY__BROKER_URL: redis://calango-redis:6379/0
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: America/Sao_Paulo
+
+    # Quantas tasks cada worker executa ao mesmo tempo (padrão: 16).
+    # 2 por worker cabe na memória do laboratório e deixa a fila visível.
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: "2"
+
+    # Desligamento gracioso. Sem isto, o dumb-init (PID 1 da imagem) repassa o
+    # SIGTERM do "docker stop" para TODOS os processos do container, e as tasks
+    # em andamento morrem com "Task received SIGTERM signal" (Passo 8 do lab).
+    # Com "0", só o processo principal do Celery recebe o sinal e faz o
+    # "warm shutdown": para de pegar tasks novas e espera as atuais terminarem.
+    DUMB_INIT_SETSID: "0"
+
+  command: celery worker -q default
+
+  # Quanto tempo o Docker espera o warm shutdown antes de matar (SIGKILL).
+  # Precisa ser maior que a task mais longa (aqui ~20 s de processamento).
+  stop_grace_period: 2m
+
+  volumes:
+    - ../airflow-scheduler/dags:/opt/airflow/dags
+    - ../airflow-scheduler/plugins:/opt/airflow/plugins
+    - airflow-logs:/opt/airflow/logs
+
+  healthcheck:
+    test:
+      - "CMD-SHELL"
+      - 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"'
+    interval: 30s
+    timeout: 10s
+    retries: 5
+    start_period: 30s
+
+  restart: unless-stopped
+  networks:
+    - scheduler-net
+
+# =============================================================================
+# WORKERS
+# =============================================================================
+#   container_name → nome no "docker ps"
+#   hostname       → nome nos logs das tasks e no Flower (celery@worker-N)
+#   aliases        → o webserver acha o worker por esse nome para ler o log de
+#                    uma task em andamento (http://worker-N:8793)
+services:
+
+  airflow-worker-1:
+    <<: *worker-common
+    container_name: calango-worker-1
+    hostname: worker-1
+    networks:
+      scheduler-net:
+        aliases: [worker-1]
+
+  airflow-worker-2:
+    <<: *worker-common
+    container_name: calango-worker-2
+    hostname: worker-2
+    networks:
+      scheduler-net:
+        aliases: [worker-2]
+
+  airflow-worker-3:
+    <<: *worker-common
+    container_name: calango-worker-3
+    hostname: worker-3
+    networks:
+      scheduler-net:
+        aliases: [worker-3]
+
+# Rede e volume já existem: foram criados pela Máquina 1.
+networks:
+  scheduler-net:
+    external: true
+    name: calango-scheduler_calango-net
+
+volumes:
+  airflow-logs:
+    external: true
+    name: calango-airflow-logs
