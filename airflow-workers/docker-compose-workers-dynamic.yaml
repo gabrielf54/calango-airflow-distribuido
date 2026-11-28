@@ -1,0 +1,93 @@
+# =============================================================================
+# CALANGO — AIRFLOW DISTRIBUÍDO — MÁQUINA 2: WORKERS DINÂMICOS (etapas 3 a 5)
+# =============================================================================
+#
+# Um serviço só, "airflow-worker", replicado. A quantidade de cópias é
+# escolhida na hora, com --scale, sem editar o arquivo:
+#   - sem container_name: o Docker numera (calango-workers-airflow-worker-1, -2...)
+#   - sem hostname fixo: no Flower cada worker aparece com o ID do container
+#
+# Pré-requisito: a Máquina 1 (../airflow-scheduler) rodando.
+#
+# ATENÇÃO: mesmo projeto (calango-workers) do docker-compose-workers.yaml.
+# Dê "down" nos workers fixos antes de subir este.
+#
+# Como usar (dentro da pasta airflow-workers/):
+#
+#   Subir com 5 workers:
+#     docker compose -f docker-compose-workers-dynamic.yaml up -d --scale airflow-worker=5
+#
+#   Reduzir para 2 sem derrubar o resto (só os workers a mais são removidos;
+#   os que ficam não são recriados):
+#     docker compose -f docker-compose-workers-dynamic.yaml up -d --no-recreate --scale airflow-worker=2
+#
+#   Ver os workers:
+#     docker compose -f docker-compose-workers-dynamic.yaml ps
+#
+# Escala automática: depois de subir, quem muda a quantidade é o autoscaler
+# (../autoscaler). Com ele ligado, não rode "up --scale" à mão: os dois
+# brigariam pela quantidade de workers.
+# =============================================================================
+
+name: calango-workers
+
+services:
+
+  airflow-worker:
+    image: apache/airflow:2.10.3
+    user: "${AIRFLOW_UID:-50000}:0"
+    env_file:
+      - .env
+
+    environment:
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:metadados123@calango-postgres:5432/airflow
+      AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:metadados123@calango-postgres:5432/airflow
+      AIRFLOW__CELERY__BROKER_URL: redis://calango-redis:6379/0
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: America/Sao_Paulo
+
+      # 2 tasks por worker. O autoscaler usa o mesmo número na conta
+      # (variável CONCORRENCIA_WORKER do ../autoscaler).
+      AIRFLOW__CELERY__WORKER_CONCURRENCY: "2"
+
+      # Desligamento gracioso (warm shutdown do Celery): no "docker stop", só o
+      # processo principal do Celery recebe o SIGTERM, para de pegar tasks
+      # novas e espera as que estão rodando terminarem. É o que permite
+      # reduzir a quantidade de workers sem perder task.
+      DUMB_INIT_SETSID: "0"
+
+    command: celery worker -q default
+
+    # Tempo que o Docker espera o warm shutdown antes do SIGKILL.
+    # Maior que a task mais longa (~20 s).
+    stop_grace_period: 2m
+
+    volumes:
+      - ../airflow-scheduler/dags:/opt/airflow/dags
+      - ../airflow-scheduler/plugins:/opt/airflow/plugins
+      - airflow-logs:/opt/airflow/logs
+
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"'
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+    restart: unless-stopped
+    networks:
+      - scheduler-net
+
+networks:
+  scheduler-net:
+    external: true
+    name: calango-scheduler_calango-net
+
+volumes:
+  airflow-logs:
+    external: true
+    name: calango-airflow-logs
