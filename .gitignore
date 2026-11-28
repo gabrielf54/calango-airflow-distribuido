@@ -1,0 +1,16 @@
+# Cache do Python
+__pycache__/
+*.pyc
+
+# Ambientes locais
+.venv/
+venv/
+
+# Logs, se alguém trocar o volume por pasta local
+logs/
+
+# Editor e sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

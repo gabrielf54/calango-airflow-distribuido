@@ -1,0 +1,4 @@
+# Scripts de shell precisam de LF para rodar no Linux/macOS e dentro dos containers
+*.sh   text eol=lf
+*.yaml text eol=lf
+*.py   text eol=lf
